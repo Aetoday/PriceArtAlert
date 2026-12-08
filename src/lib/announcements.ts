@@ -11,13 +11,14 @@ const RSS_URLS = [
 ];
 const HTML_URLS = [
   "https://www.gate.io/announcements/delisted",
-  "https://www.gate.com/ru/announcements/delisted",
+  "https://www.gate.com/announcements/delisted",
 ];
 const FILE = path.join(process.cwd(), "data", "announcements.json");
 const INTERVAL_MS = 10 * 60 * 1000;
 const REQUEST_GAP_MS = 5_000;
 const MAX_SEEN = 400;
 const DELIST_RE = /delist|делист|off.?list|снят[аы]?\s+с\s+торг/i;
+const MONITOR_LOCALE = "en";
 
 export interface AnnouncementItem {
   id: string;
@@ -27,12 +28,14 @@ export interface AnnouncementItem {
 
 export interface AnnouncementStore {
   source: string;
+  locale: string;
   checkedAt: number | null;
   items: AnnouncementItem[];
 }
 
 const emptyStore: AnnouncementStore = {
   source: HTML_URLS[0],
+  locale: MONITOR_LOCALE,
   checkedAt: null,
   items: [],
 };
@@ -41,7 +44,7 @@ const BROWSER_HEADERS: Record<string, string> = {
   "User-Agent":
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
   Accept: "application/rss+xml, application/xhtml+xml, application/xml, text/html;q=0.9, */*;q=0.8",
-  "Accept-Language": "ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7",
+  "Accept-Language": "en-US,en;q=0.9",
   "Cache-Control": "no-cache",
   Pragma: "no-cache",
   Referer: "https://www.gate.io/",
@@ -79,6 +82,7 @@ async function loadStore(): Promise<AnnouncementStore> {
     const parsed = JSON.parse(raw) as Partial<AnnouncementStore>;
     return {
       source: parsed.source ?? HTML_URLS[0],
+      locale: parsed.locale ?? "",
       checkedAt: parsed.checkedAt ?? null,
       items: Array.isArray(parsed.items) ? parsed.items : [],
     };
@@ -270,16 +274,20 @@ export async function checkAnnouncements(force = false) {
   try {
     const latest = await loadLatest();
     const store = await loadStore();
+    const switchedLocale = store.locale !== MONITOR_LOCALE;
+    const isFirstRun = store.items.length === 0 || switchedLocale;
     const known = new Set(store.items.flatMap((item) => [item.id, item.title]));
-    const isFirstRun = store.items.length === 0;
     const newItems = isFirstRun ? [] : latest.items.filter((item) => !known.has(item.id) && !known.has(item.title));
 
-    const merged = [
-      ...latest.items,
-      ...store.items.filter((old) => !latest.items.some((item) => item.id === old.id)),
-    ].slice(0, MAX_SEEN);
+    const merged = isFirstRun
+      ? latest.items.slice(0, MAX_SEEN)
+      : [
+          ...latest.items,
+          ...store.items.filter((old) => !latest.items.some((item) => item.id === old.id)),
+        ].slice(0, MAX_SEEN);
     await saveStore({
       source: latest.source,
+      locale: MONITOR_LOCALE,
       checkedAt: Date.now(),
       items: merged,
     });
