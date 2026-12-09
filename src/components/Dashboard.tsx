@@ -427,7 +427,11 @@ export function Dashboard() {
                 <p>Проверка каждые ~12 секунд, пока открыт сайт или работает `npm run watch`.</p>
                 <p>Для Telegram создай бота в @BotFather и укажи токен и свой chat id.</p>
                 <p>
-                  Делистинги Gate (английская страница) проверяются каждые 10 минут через RSS, а если фид недоступен — со страницы анонсов.
+                  Делистинги Gate проверяются каждые 10 минут по{" "}
+                  <a className="text-[#3ecf8e] underline" href="https://www.gate.com/announcements/delisted" target="_blank" rel="noreferrer">
+                    английской странице
+                  </a>
+                  . Новая запись уходит в Telegram.
                   Новые записи уходят в Telegram, заголовки пишутся в{" "}
                   <span className="text-[#c5d0e0]">data/announcements.json</span>.
                 </p>

@@ -10,15 +10,16 @@ const RSS_URLS = [
   "https://www.gate.com/announcements/rss",
 ];
 const HTML_URLS = [
-  "https://www.gate.io/announcements/delisted",
   "https://www.gate.com/announcements/delisted",
+  "https://www.gate.io/announcements/delisted",
+  "https://www.gate.com/zh-tw/announcements/delisted",
 ];
 const FILE = path.join(process.cwd(), "data", "announcements.json");
 const INTERVAL_MS = 10 * 60 * 1000;
 const REQUEST_GAP_MS = 5_000;
 const MAX_SEEN = 400;
 const DELIST_RE = /delist|делист|off.?list|снят[аы]?\s+с\s+торг/i;
-const MONITOR_LOCALE = "en";
+const FEED_VERSION = "en-delisted-v2";
 
 export interface AnnouncementItem {
   id: string;
@@ -29,13 +30,15 @@ export interface AnnouncementItem {
 export interface AnnouncementStore {
   source: string;
   locale: string;
+  feedVersion: string;
   checkedAt: number | null;
   items: AnnouncementItem[];
 }
 
 const emptyStore: AnnouncementStore = {
   source: HTML_URLS[0],
-  locale: MONITOR_LOCALE,
+  locale: "en",
+  feedVersion: "",
   checkedAt: null,
   items: [],
 };
@@ -47,8 +50,8 @@ const BROWSER_HEADERS: Record<string, string> = {
   "Accept-Language": "en-US,en;q=0.9",
   "Cache-Control": "no-cache",
   Pragma: "no-cache",
-  Referer: "https://www.gate.io/",
-  Origin: "https://www.gate.io",
+  Referer: "https://www.gate.com/announcements/delisted",
+  Origin: "https://www.gate.com",
   "Sec-Ch-Ua": '"Chromium";v="128", "Not=A?Brand";v="24", "Google Chrome";v="128"',
   "Sec-Ch-Ua-Mobile": "?0",
   "Sec-Ch-Ua-Platform": '"Windows"',
@@ -83,6 +86,7 @@ async function loadStore(): Promise<AnnouncementStore> {
     return {
       source: parsed.source ?? HTML_URLS[0],
       locale: parsed.locale ?? "",
+      feedVersion: parsed.feedVersion ?? "",
       checkedAt: parsed.checkedAt ?? null,
       items: Array.isArray(parsed.items) ? parsed.items : [],
     };
@@ -99,9 +103,10 @@ async function saveStore(store: AnnouncementStore) {
 function itemFrom(title: string, rawUrl: string, fallbackId = ""): AnnouncementItem | null {
   const cleanTitle = title.replace(/\s+/g, " ").trim();
   let url = rawUrl.trim();
-  if (!url && fallbackId) url = `https://www.gate.io/announcements/article/${fallbackId}`;
+  if (!url && fallbackId) url = `https://www.gate.com/announcements/article/${fallbackId}`;
   if (!cleanTitle || !url) return null;
-  if (url.startsWith("/")) url = `https://www.gate.io${url}`;
+  if (url.startsWith("/")) url = `https://www.gate.com${url}`;
+  url = url.replace("://www.gate.io/", "://www.gate.com/").replace("/zh-tw/announcements/", "/announcements/");
   const id = fallbackId || (url.match(/\/(?:article|announcements)\/(\d+)/)?.[1] ?? url);
   return { id, title: cleanTitle, url };
 }
@@ -184,17 +189,28 @@ async function loadFromRss(): Promise<{ items: AnnouncementItem[]; source: strin
   return null;
 }
 
+function sortById(items: AnnouncementItem[]) {
+  return [...items].sort((a, b) => Number(b.id) - Number(a.id) || b.id.localeCompare(a.id));
+}
+
 async function loadFromHtml(): Promise<{ items: AnnouncementItem[]; source: string } | null> {
+  const byId = new Map<string, AnnouncementItem>();
+  let source = HTML_URLS[0];
   for (const url of HTML_URLS) {
     try {
       const html = await fetchText(url);
       const items = parseHtmlList(html);
-      if (items.length) return { items, source: url };
+      if (!items.length) continue;
+      if (!byId.size) source = url;
+      for (const item of items) {
+        if (!byId.has(item.id)) byId.set(item.id, item);
+      }
     } catch (err) {
       console.warn("Gate HTML failed", url, err);
     }
   }
-  return null;
+  const items = sortById([...byId.values()]);
+  return items.length ? { items, source } : null;
 }
 
 async function loadFromWebsocket(): Promise<{ items: AnnouncementItem[]; source: string } | null> {
@@ -251,12 +267,12 @@ async function loadFromWebsocket(): Promise<{ items: AnnouncementItem[]; source:
 }
 
 async function loadLatest(): Promise<{ items: AnnouncementItem[]; source: string }> {
-  const rss = await loadFromRss();
-  if (rss?.items.length) return rss;
   const html = await loadFromHtml();
   if (html?.items.length) return html;
   const socket = await loadFromWebsocket();
   if (socket?.items.length) return socket;
+  const rss = await loadFromRss();
+  if (rss?.items.length) return rss;
   throw new Error("Не удалось получить делистинги Gate ни из RSS, ни со страницы");
 }
 
@@ -274,29 +290,34 @@ export async function checkAnnouncements(force = false) {
   try {
     const latest = await loadLatest();
     const store = await loadStore();
-    const switchedLocale = store.locale !== MONITOR_LOCALE;
-    const isFirstRun = store.items.length === 0 || switchedLocale;
-    const known = new Set(store.items.flatMap((item) => [item.id, item.title]));
-    const newItems = isFirstRun ? [] : latest.items.filter((item) => !known.has(item.id) && !known.has(item.title));
+    const sendLatestOnce = store.feedVersion !== FEED_VERSION;
+    const known = new Set(store.items.map((item) => item.id));
+    const newItems = sendLatestOnce
+      ? latest.items.slice(0, 1)
+      : latest.items.filter((item) => !known.has(item.id));
 
-    const merged = isFirstRun
-      ? latest.items.slice(0, MAX_SEEN)
-      : [
-          ...latest.items,
-          ...store.items.filter((old) => !latest.items.some((item) => item.id === old.id)),
-        ].slice(0, MAX_SEEN);
+    const merged = [
+      ...latest.items,
+      ...store.items.filter((old) => !latest.items.some((item) => item.id === old.id)),
+    ].slice(0, MAX_SEEN);
     await saveStore({
       source: latest.source,
-      locale: MONITOR_LOCALE,
+      locale: "en",
+      feedVersion: FEED_VERSION,
       checkedAt: Date.now(),
       items: merged,
     });
     lastRun = Date.now();
+    console.log(
+      `delist check ok source=${latest.source} total=${latest.items.length} notify=${newItems.length} test=${sendLatestOnce}`,
+    );
 
     if (newItems.length) {
       const settings = await getSettings();
       for (const item of newItems) {
-        const message = `Gate делистинг:\n${item.title}\n${item.url}`;
+        const message = sendLatestOnce
+          ? `Проверка Gate delisting (последнее обновление):\n${item.title}\n${item.url}`
+          : `Gate delisting:\n${item.title}\n${item.url}`;
         try {
           await sendNotification("telegram", message, settings);
         } catch (err) {
@@ -312,7 +333,12 @@ export async function checkAnnouncements(force = false) {
       }
     }
 
-    return { skipped: false as const, firstRun: isFirstRun, newItems, source: latest.source };
+    return {
+      skipped: false as const,
+      firstRun: sendLatestOnce,
+      newItems,
+      source: latest.source,
+    };
   } finally {
     running = false;
   }
